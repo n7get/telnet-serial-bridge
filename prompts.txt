@@ -1,0 +1,29 @@
+generate an application is to create a telnet server to uart bridge.
+this application will run on an esp32-s3 using esp-idf and c++.
+Set up wifi:
+    the app will attempt to connect as a STA to a wifi network using the configured SSID and optional password.
+    don't attempt to connect as a STA if the SSID hasn't been set.
+    if the wifi fails to connect as a STA, switch to a being access point using a default SSID.
+    set up a uart using 8 bits no parity and a configured baud rate.
+    when a telnet client connects create two tasks, one for reading from the uart and sending to the telnet client
+    and another that will read from the telnet and send to the uart.
+    don't forget to gracefully shutdown the tasks if the telnet client shuts down.
+    generate a web server.
+the web server will be used to read and update the following configuration values:
+    - AP mode SSID
+    - AP mode password (optional)
+    - STA mode SSID
+    - STA mode password (optional)
+    - baud rate for the uart
+the above configuration values will be saved in nvram.
+there will be two LED connected:
+    - a wifi LED that will blink when in AP mode and be solid when connected as a STA.
+    - a connected LED that will be turned on when a telnet client is connected and off when the telnet client disconnects.
+define default values in the sdkconfig:
+    - default AP SSID, set to uart-telnet-bridge
+    - default AP password, set to no password
+    - default baud rate, set to 9600
+    - rx gpio pin, default to 9
+    - tx gpio pin, default to 8
+    - wifi LED gpio pin, default to 11
+    - connected LED gpio pin, default to 3

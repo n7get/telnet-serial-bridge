@@ -1,0 +1,63 @@
+menu "Serial Bridge Configuration"
+
+    config BRIDGE_DEFAULT_AP_SSID
+        string "Default AP SSID"
+        default "serial-bridge"
+        help
+            Default SSID for AP mode
+
+    config BRIDGE_DEFAULT_AP_PASSWORD
+        string "Default AP Password"
+        default ""
+        help
+            Default password for AP mode (empty for no password)
+
+    config BRIDGE_DEFAULT_STA_SSID
+        string "Default STA SSID"
+        default ""
+        help
+            Default SSID for STA mode (empty to disable STA mode)
+
+    config BRIDGE_DEFAULT_STA_PASSWORD
+        string "Default STA Password"
+        default ""
+        help
+            Default password for STA mode
+
+    config BRIDGE_DEFAULT_BAUD_RATE
+        int "Default UART Baud Rate"
+        default 9600
+        help
+            Default baud rate for UART communication
+
+    config BRIDGE_UART_NUM
+        int "UART Port Number"
+        default 1
+        help
+            UART port number to use (0, 1, or 2)
+
+    config BRIDGE_UART_RX_PIN
+        int "UART RX GPIO Pin"
+        default 9
+        help
+            GPIO pin for UART RX
+
+    config BRIDGE_UART_TX_PIN
+        int "UART TX GPIO Pin"
+        default 8
+        help
+            GPIO pin for UART TX
+
+    config BRIDGE_WIFI_LED_PIN
+        int "WiFi Status LED GPIO Pin"
+        default 11
+        help
+            GPIO pin for WiFi status LED
+
+    config BRIDGE_CONNECTED_LED_PIN
+        int "Connected LED GPIO Pin"
+        default 3
+        help
+            GPIO pin for connection status LED
+
+endmenu
