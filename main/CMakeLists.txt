@@ -7,5 +7,14 @@ idf_component_register(
         "led_controller.cpp"
         "telnet_server.cpp"
         "web_server.cpp"
+        "ota_handler.cpp"
     INCLUDE_DIRS "."
+    REQUIRES mdns
+        app_update
+        driver
+        esp_http_server
+        esp_netif
+        esp_wifi
+        lwip
+        nvs_flash
 )

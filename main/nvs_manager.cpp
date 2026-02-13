@@ -30,6 +30,7 @@ esp_err_t nvs_load_config(bridge_config_t *config) {
         strncpy(config->ap_password, CONFIG_BRIDGE_DEFAULT_AP_PASSWORD, MAX_PASSWORD_LEN);
         strncpy(config->sta_ssid, CONFIG_BRIDGE_DEFAULT_STA_SSID, MAX_SSID_LEN);
         strncpy(config->sta_password, CONFIG_BRIDGE_DEFAULT_STA_PASSWORD, MAX_PASSWORD_LEN);
+        strncpy(config->hostname, "serial-bridge", MAX_HOSTNAME_LEN);
         config->baud_rate = CONFIG_BRIDGE_DEFAULT_BAUD_RATE;
         config->uart_num = CONFIG_BRIDGE_UART_NUM;
         config->uart_rx_pin = CONFIG_BRIDGE_UART_RX_PIN;
@@ -68,6 +69,13 @@ esp_err_t nvs_load_config(bridge_config_t *config) {
     err = nvs_get_str(handle, "sta_pass", config->sta_password, &len);
     if (err != ESP_OK) {
         strncpy(config->sta_password, CONFIG_BRIDGE_DEFAULT_STA_PASSWORD, MAX_PASSWORD_LEN);
+    }
+
+    // Load hostname
+    len = MAX_HOSTNAME_LEN;
+    err = nvs_get_str(handle, "hostname", config->hostname, &len);
+    if (err != ESP_OK) {
+        strncpy(config->hostname, "serial-bridge", MAX_HOSTNAME_LEN);
     }
 
     // Load baud rate
@@ -112,6 +120,10 @@ esp_err_t nvs_save_config(const bridge_config_t *config) {
 
     // Save STA Password
     err = nvs_set_str(handle, "sta_pass", config->sta_password);
+    if (err != ESP_OK) goto error;
+
+    // Save hostname
+    err = nvs_set_str(handle, "hostname", config->hostname);
     if (err != ESP_OK) goto error;
 
     // Save baud rate

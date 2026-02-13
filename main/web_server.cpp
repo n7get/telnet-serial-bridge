@@ -1,4 +1,5 @@
 #include "web_server.h"
+#include "ota_handler.h"
 #include "nvs_manager.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -31,6 +32,9 @@ static const char *html_page_template = R"html(
         button:hover { background-color: #45a049; }
         .success { color: green; margin-top: 10px; }
         .info { background-color: #e7f3fe; padding: 10px; border-left: 4px solid #2196F3; margin-bottom: 20px; }
+        .ota-link { margin-top: 30px; padding: 15px; background-color: #fff3cd; border-left: 4px solid #ffc107; }
+        .ota-link a { color: #856404; font-weight: bold; text-decoration: none; }
+        .ota-link a:hover { text-decoration: underline; }
     </style>
 </head>
 <body>
@@ -41,6 +45,13 @@ static const char *html_page_template = R"html(
     </div>
 
     <form action="/config" method="POST">
+        <h2>Network Settings</h2>
+        <div class="form-group">
+            <label for="hostname">Hostname:</label>
+            <input type="text" id="hostname" name="hostname" value="%s" maxlength="31" pattern="[a-zA-Z0-9-]+" title="Only letters, numbers, and hyphens allowed" required>
+            <small>Used for mDNS (access via hostname.local)</small>
+        </div>
+
         <h2>Access Point Settings</h2>
         <div class="form-group">
             <label for="ap_ssid">AP SSID:</label>
@@ -71,6 +82,10 @@ static const char *html_page_template = R"html(
 
         <button type="submit">Save Configuration</button>
     </form>
+
+    <div class="ota-link">
+        <strong>📦 Firmware Update:</strong> <a href="/ota">Upload new firmware (OTA)</a>
+    </div>
 </body>
 </html>
 )html";
@@ -155,6 +170,7 @@ static esp_err_t root_handler(httpd_req_t *req) {
 
     snprintf(response, 4096, html_page_template,
              s_config->ap_ssid,
+             s_config->hostname,
              s_config->ap_password,
              s_config->sta_ssid,
              s_config->sta_password,
@@ -188,6 +204,7 @@ static esp_err_t config_handler(httpd_req_t *req) {
     // Parse form data
     char temp[MAX_PASSWORD_LEN];
 
+    parse_post_data(buf, "hostname", s_config->hostname, MAX_HOSTNAME_LEN);
     parse_post_data(buf, "ap_ssid", s_config->ap_ssid, MAX_SSID_LEN);
     parse_post_data(buf, "ap_pass", s_config->ap_password, MAX_PASSWORD_LEN);
     parse_post_data(buf, "sta_ssid", s_config->sta_ssid, MAX_SSID_LEN);
@@ -246,6 +263,9 @@ esp_err_t web_server_init(bridge_config_t *config, config_update_callback_t call
             .user_ctx  = NULL
         };
         httpd_register_uri_handler(server, &config_uri);
+
+        // Register OTA handlers
+        ota_handler_register(server);
 
         ESP_LOGI(TAG, "HTTP server started successfully");
         return ESP_OK;

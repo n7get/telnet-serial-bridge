@@ -5,6 +5,7 @@
 #include "led_controller.h"
 #include "telnet_server.h"
 #include "web_server.h"
+#include "ota_handler.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -24,17 +25,21 @@ void connection_status_changed(bool is_connected) {
 void config_updated(const bridge_config_t *new_config) {
     ESP_LOGI(TAG, "Configuration updated via web interface");
 
+    // Check if hostname changed
+    bool hostname_changed = (strcmp(g_config.hostname, new_config->hostname) != 0);
+
     // Check if WiFi settings changed
     bool wifi_changed = (strcmp(g_config.ap_ssid, new_config->ap_ssid) != 0) ||
                         (strcmp(g_config.ap_password, new_config->ap_password) != 0) ||
                         (strcmp(g_config.sta_ssid, new_config->sta_ssid) != 0) ||
-                        (strcmp(g_config.sta_password, new_config->sta_password) != 0);
+                        (strcmp(g_config.sta_password, new_config->sta_password) != 0) ||
+                        hostname_changed;
 
     // Check if UART baud rate changed
     bool uart_changed = (g_config.baud_rate != new_config->baud_rate);
 
     if (wifi_changed) {
-        ESP_LOGI(TAG, "WiFi settings changed, restarting WiFi...");
+        ESP_LOGI(TAG, "WiFi or hostname settings changed, restarting WiFi...");
         wifi_manager_restart(new_config);
     }
 
@@ -55,6 +60,7 @@ extern "C" void app_main(void)
     // Load configuration
     ESP_ERROR_CHECK(nvs_load_config(&g_config));
     ESP_LOGI(TAG, "Configuration loaded");
+    ESP_LOGI(TAG, "  Hostname: %s", g_config.hostname);
     ESP_LOGI(TAG, "  AP SSID: %s", g_config.ap_ssid);
     ESP_LOGI(TAG, "  STA SSID: %s", g_config.sta_ssid[0] ? g_config.sta_ssid : "(not configured)");
     ESP_LOGI(TAG, "  Baud Rate: %" PRIu32, g_config.baud_rate);
@@ -73,6 +79,10 @@ extern "C" void app_main(void)
     ESP_ERROR_CHECK(uart_manager_init(&g_config));
     ESP_LOGI(TAG, "UART initialized");
 
+    // Initialize OTA
+    ESP_ERROR_CHECK(ota_handler_init());
+    ESP_LOGI(TAG, "OTA handler initialized");
+
     // Start web server
     ESP_ERROR_CHECK(web_server_init(&g_config, config_updated));
     ESP_LOGI(TAG, "Web server started");
@@ -82,6 +92,9 @@ extern "C" void app_main(void)
     ESP_LOGI(TAG, "Telnet server started");
 
     ESP_LOGI(TAG, "Serial Bridge initialization complete");
+    ESP_LOGI(TAG, "Telnet server listening on port 23");
+    ESP_LOGI(TAG, "Web interface: http://%s.local/ or http://<device-ip>/", g_config.hostname);
+    ESP_LOGI(TAG, "OTA updates: http://%s.local/ota or http://<device-ip>/ota", g_config.hostname);
     ESP_LOGI(TAG, "Telnet server listening on port 23");
     ESP_LOGI(TAG, "Web configuration available at http://<device-ip>/");
 
