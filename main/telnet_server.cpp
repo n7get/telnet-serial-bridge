@@ -10,55 +10,6 @@ static const char *TAG = "telnet_server";
 static const int TELNET_PORT = 23;
 static const int BUFFER_SIZE = 1024;
 
-static connection_status_callback_t s_connection_callback = nullptr;
-static TaskHandle_t s_uart_to_telnet_task_handle = NULL;
-static TaskHandle_t s_telnet_to_uart_task_handle = NULL;
-static int s_client_sock = -1;
-static volatile bool s_should_stop_tasks = false;
-
-static void log_buffer(const char *prefix, const uint8_t *data, int length) {
-    char *buffer = (char *)malloc(1024);
-    int offset = 0;
-    sprintf(buffer, "%s, (%d bytes): [", prefix, length);
-    offset += strlen(buffer);
-    for (int i = 0; i < length && offset < 1024 - 4; i++) {
-        offset += sprintf(buffer + offset, "%02X ", data[i]);
-    }
-    sprintf(buffer + offset, "]");
-    ESP_LOGI(TAG, "%s", buffer);
-    free(buffer);
-}
-
-static void uart_to_telnet_task(void *pvParameters) {
-    int sock = (int)(intptr_t)pvParameters;
-    uint8_t buffer[BUFFER_SIZE];
-    int len;
-
-    ESP_LOGI(TAG, "UART to Telnet task started");
-
-    while (!s_should_stop_tasks) {
-        len = uart_manager_read(buffer, BUFFER_SIZE, 100);
-        if (len > 0) {
-            log_buffer("UART to Telnet", buffer, len);
-
-            int to_write = len;
-            while (to_write > 0 && !s_should_stop_tasks) {
-                int written = send(sock, buffer + (len - to_write), to_write, 0);
-                if (written < 0) {
-                    ESP_LOGE(TAG, "Error sending to telnet client: errno %d", errno);
-                    goto cleanup;
-                }
-                to_write -= written;
-            }
-        }
-    }
-
-cleanup:
-    ESP_LOGI(TAG, "UART to Telnet task ending");
-    s_uart_to_telnet_task_handle = NULL;
-    vTaskDelete(NULL);
-}
-
 // Telnet protocol commands
 #define TELNET_SE   240  // Subnegotiation End
 #define TELNET_NOP  241  // No Operation
@@ -123,6 +74,68 @@ cleanup:
 #define TELNET_RSP          43  // Telnet Remote Serial Port
 #define TELNET_COM_PORT     44  // Com Port Control Option
 #define TELNET_KERMIT       47  // KERMIT
+
+static connection_status_callback_t s_connection_callback = nullptr;
+static TaskHandle_t s_uart_to_telnet_task_handle = NULL;
+static TaskHandle_t s_telnet_to_uart_task_handle = NULL;
+static int s_client_sock = -1;
+static volatile bool s_should_stop_tasks = false;
+
+static void log_buffer(const char *prefix, const uint8_t *data, int length) {
+    char *buffer = (char *)malloc(1024);
+    int offset = 0;
+    sprintf(buffer, "%s, (%d bytes): [", prefix, length);
+    offset += strlen(buffer);
+    for (int i = 0; i < length && offset < 1024 - 4; i++) {
+        offset += sprintf(buffer + offset, "%02X ", data[i]);
+    }
+    sprintf(buffer + offset, "]");
+    ESP_LOGI(TAG, "%s", buffer);
+    free(buffer);
+}
+
+static void uart_to_telnet_task(void *pvParameters) {
+    int sock = (int)(intptr_t)pvParameters;
+    uint8_t buffer[BUFFER_SIZE];
+    uint8_t escaped_buffer[BUFFER_SIZE * 2]; // Worst case: all bytes are 0xFF
+    int len;
+
+    ESP_LOGI(TAG, "UART to Telnet task started");
+
+    while (!s_should_stop_tasks) {
+        len = uart_manager_read(buffer, BUFFER_SIZE, 100);
+        if (len > 0) {
+            log_buffer("UART to Telnet", buffer, len);
+
+            // Escape IAC bytes (0xFF) for telnet binary mode
+            // In binary mode, 0xFF must be sent as 0xFF 0xFF
+            int escaped_len = 0;
+            for (int i = 0; i < len; i++) {
+                if (buffer[i] == TELNET_IAC) {
+                    escaped_buffer[escaped_len++] = TELNET_IAC;
+                    escaped_buffer[escaped_len++] = TELNET_IAC;
+                } else {
+                    escaped_buffer[escaped_len++] = buffer[i];
+                }
+            }
+
+            int to_write = escaped_len;
+            while (to_write > 0 && !s_should_stop_tasks) {
+                int written = send(sock, escaped_buffer + (escaped_len - to_write), to_write, 0);
+                if (written < 0) {
+                    ESP_LOGE(TAG, "Error sending to telnet client: errno %d", errno);
+                    goto cleanup;
+                }
+                to_write -= written;
+            }
+        }
+    }
+
+cleanup:
+    ESP_LOGI(TAG, "UART to Telnet task ending");
+    s_uart_to_telnet_task_handle = NULL;
+    vTaskDelete(NULL);
+}
 
 static void log_telnet_option(uint8_t cmd, uint8_t option) {
     const char *cmd_str;
@@ -251,30 +264,50 @@ static void telnet_to_uart_task(void *pvParameters) {
             // Log raw bytes received for debugging
             log_buffer("Telnet to UART", buffer, len);
 
-            // Filter out telnet protocol commands and forward only data to UART
+            // Process telnet protocol and unescape IAC bytes
             int uart_data_len = 0;
             for (int i = 0; i < len; i++) {
-                if (buffer[i] == TELNET_IAC && i + 2 < len) {
-                    // Telnet command sequence, skip it
-                    uint8_t cmd = buffer[i + 1];
-                    if (cmd == TELNET_SB) {
-                        // Subnegotiation - skip until SE
-                        while (i < len && buffer[i] != TELNET_SE) {
-                            i++;
+                if (buffer[i] == TELNET_IAC) {
+                    if (i + 1 < len) {
+                        uint8_t next = buffer[i + 1];
+                        if (next == TELNET_IAC) {
+                            // IAC IAC = escaped data byte 0xFF
+                            buffer[uart_data_len++] = TELNET_IAC;
+                            i++; // Skip the second IAC
+                        } else if (next == TELNET_SB) {
+                            // Subnegotiation - skip until IAC SE
+                            i++; // Skip SB
+                            while (i + 1 < len) {
+                                if (buffer[i] == TELNET_IAC && buffer[i + 1] == TELNET_SE) {
+                                    i++; // Skip SE
+                                    break;
+                                }
+                                i++;
+                            }
+                        } else if (next >= TELNET_WILL && next <= TELNET_DONT) {
+                            // 3-byte command: IAC WILL/WONT/DO/DONT <option>
+                            if (i + 2 < len) {
+                                log_telnet_option(next, buffer[i + 2]);
+                                i += 2; // Skip command and option
+                            } else {
+                                // Incomplete command at end of buffer
+                                i++; // Skip to end
+                            }
+                        } else {
+                            // 2-byte command: IAC <command>
+                            log_telnet_option(next, 0);
+                            i++; // Skip command
                         }
-                    } else {
-                        // Simple 3-byte command (IAC WILL/WONT/DO/DONT <option>)
-                        log_telnet_option(cmd, buffer[i+2]);
-                        i += 2; // Skip command and option
                     }
-                } else if (buffer[i] != TELNET_IAC) {
-                    // Regular data, keep it
+                    // Else: IAC at end of buffer, ignore
+                } else {
+                    // Regular data byte
                     buffer[uart_data_len++] = buffer[i];
                 }
             }
 
             if (uart_data_len > 0) {
-                ESP_LOGD(TAG, "Forwarding %d bytes to UART (filtered from %d)", uart_data_len, len);
+                ESP_LOGD(TAG, "Forwarding %d bytes to UART (processed from %d)", uart_data_len, len);
                 int written = uart_manager_write(buffer, uart_data_len);
                 if (written != uart_data_len) {
                     ESP_LOGE(TAG, "UART write incomplete: %d/%d bytes", written, uart_data_len);
@@ -321,8 +354,8 @@ static void handle_client(int client_sock) {
     }
 
     // Create bridge tasks
-    xTaskCreate(uart_to_telnet_task, "uart_to_telnet", 4096, (void*)(intptr_t)client_sock, 5, &s_uart_to_telnet_task_handle);
-    xTaskCreate(telnet_to_uart_task, "telnet_to_uart", 4096, (void*)(intptr_t)client_sock, 5, &s_telnet_to_uart_task_handle);
+    xTaskCreate(uart_to_telnet_task, "uart_to_telnet", 8192, (void*)(intptr_t)client_sock, 5, &s_uart_to_telnet_task_handle);
+    xTaskCreate(telnet_to_uart_task, "telnet_to_uart", 8192, (void*)(intptr_t)client_sock, 5, &s_telnet_to_uart_task_handle);
 
     // Wait for one of the tasks to exit (indicating disconnect or error)
     // Then signal both tasks to stop
