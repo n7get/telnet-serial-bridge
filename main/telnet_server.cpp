@@ -103,7 +103,7 @@ static void uart_to_telnet_task(void *pvParameters) {
     ESP_LOGI(TAG, "UART to Telnet task started");
 
     while (!s_should_stop_tasks) {
-        len = uart_manager_read(buffer, BUFFER_SIZE, 100);
+        len = uart_manager_read(buffer, BUFFER_SIZE, 20);
         if (len > 0) {
             log_buffer("UART to Telnet", buffer, len);
 
@@ -213,34 +213,32 @@ static void log_telnet_option(uint8_t cmd, uint8_t option) {
 }
 
 static void send_telnet_options(int sock) {
-    // Tell client: Server WILL suppress go-ahead (enables character mode)
-    uint8_t will_sga[] = {TELNET_IAC, TELNET_WILL, TELNET_SGA};
-    send(sock, will_sga, sizeof(will_sga), 0);
-
-    // Tell client: Server WILL echo - this disables client local echo
-    // The server will only echo what comes back from UART
-    uint8_t will_echo[] = {TELNET_IAC, TELNET_WILL, TELNET_ECHO};
-    send(sock, will_echo, sizeof(will_echo), 0);
-
-    // Tell client: Server WON'T use linemode (enforces character mode)
-    uint8_t wont_linemode[] = {TELNET_IAC, TELNET_WONT, TELNET_LINEMODE};
-    send(sock, wont_linemode, sizeof(wont_linemode), 0);
-
-    // Request that client suppress go-ahead (character mode)
-    uint8_t do_sga[] = {TELNET_IAC, TELNET_DO, TELNET_SGA};
-    send(sock, do_sga, sizeof(do_sga), 0);
-
-    // Request that client DON'T use linemode (character mode)
-    uint8_t dont_linemode[] = {TELNET_IAC, TELNET_DONT, TELNET_LINEMODE};
-    send(sock, dont_linemode, sizeof(dont_linemode), 0);
-
-    // Request binary mode for clean character transmission
-    uint8_t do_binary[] = {TELNET_IAC, TELNET_DO, TELNET_BINARY};
-    send(sock, do_binary, sizeof(do_binary), 0);
-
-    // Server will use binary mode
-    uint8_t will_binary[] = {TELNET_IAC, TELNET_WILL, TELNET_BINARY};
-    send(sock, will_binary, sizeof(will_binary), 0);
+    // Batch all telnet options into one buffer for faster negotiation
+    uint8_t options[] = {
+        // Tell client: Server WILL suppress go-ahead (enables character mode)
+        TELNET_IAC, TELNET_WILL, TELNET_SGA,
+        
+        // Tell client: Server WILL echo - this disables client local echo
+        // The server will only echo what comes back from UART
+        TELNET_IAC, TELNET_WILL, TELNET_ECHO,
+        
+        // Tell client: Server WON'T use linemode (enforces character mode)
+        TELNET_IAC, TELNET_WONT, TELNET_LINEMODE,
+        
+        // Request that client suppress go-ahead (character mode)
+        TELNET_IAC, TELNET_DO, TELNET_SGA,
+        
+        // Request that client DON'T use linemode (character mode)
+        TELNET_IAC, TELNET_DONT, TELNET_LINEMODE,
+        
+        // Request binary mode for clean character transmission
+        TELNET_IAC, TELNET_DO, TELNET_BINARY,
+        
+        // Server will use binary mode
+        TELNET_IAC, TELNET_WILL, TELNET_BINARY
+    };
+    
+    send(sock, options, sizeof(options), 0);
 
     ESP_LOGI(TAG, "Negotiated telnet options (character mode, echo disabled)");
 }
