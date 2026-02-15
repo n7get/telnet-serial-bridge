@@ -198,3 +198,106 @@ bool wifi_manager_is_sta_connected() {
 bool wifi_manager_is_ap_mode() {
     return s_is_ap_mode;
 }
+
+int wifi_manager_scan(wifi_scan_result_t *results, int max_results) {
+    if (results == nullptr || max_results <= 0) {
+        return 0;
+    }
+
+    // Check current WiFi mode and ensure scanning is supported
+    wifi_mode_t current_mode;
+    esp_err_t err = esp_wifi_get_mode(&current_mode);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to get WiFi mode: %s", esp_err_to_name(err));
+        return 0;
+    }
+
+    // If in AP-only mode, temporarily switch to APSTA to enable scanning
+    bool need_mode_restore = false;
+    wifi_mode_t original_mode = current_mode;
+    
+    if (current_mode == WIFI_MODE_AP) {
+        ESP_LOGI(TAG, "Temporarily switching to APSTA mode for scanning");
+        err = esp_wifi_set_mode(WIFI_MODE_APSTA);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Failed to set APSTA mode: %s", esp_err_to_name(err));
+            return 0;
+        }
+        need_mode_restore = true;
+        vTaskDelay(pdMS_TO_TICKS(100)); // Give time for mode switch
+    }
+
+    wifi_scan_config_t scan_config = {
+        .ssid = nullptr,
+        .bssid = nullptr,
+        .channel = 0,
+        .show_hidden = false,
+        .scan_type = WIFI_SCAN_TYPE_ACTIVE,
+        .scan_time = {.active = {.min = 100, .max = 300}, .passive = 0},
+        .home_chan_dwell_time = 0,
+        .channel_bitmap = {.ghz_2_channels = 0, .ghz_5_channels = 0}
+    };
+
+    ESP_LOGI(TAG, "Starting WiFi scan...");
+    err = esp_wifi_scan_start(&scan_config, true);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "WiFi scan failed: %s", esp_err_to_name(err));
+        if (need_mode_restore) {
+            esp_wifi_set_mode(original_mode);
+        }
+        return 0;
+    }
+
+    uint16_t ap_count = 0;
+    esp_wifi_scan_get_ap_num(&ap_count);
+    ESP_LOGI(TAG, "Found %d access points", ap_count);
+
+    if (ap_count == 0) {
+        if (need_mode_restore) {
+            esp_wifi_set_mode(original_mode);
+        }
+        return 0;
+    }
+
+    // Allocate temporary buffer for scan results
+    int count = (ap_count < max_results) ? ap_count : max_results;
+    wifi_ap_record_t *ap_info = (wifi_ap_record_t *)malloc(sizeof(wifi_ap_record_t) * count);
+    if (ap_info == nullptr) {
+        ESP_LOGE(TAG, "Failed to allocate memory for scan results");
+        if (need_mode_restore) {
+            esp_wifi_set_mode(original_mode);
+        }
+        return 0;
+    }
+
+    uint16_t got_count = count;
+    err = esp_wifi_scan_get_ap_records(&got_count, ap_info);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to get scan results: %s", esp_err_to_name(err));
+        free(ap_info);
+        if (need_mode_restore) {
+            esp_wifi_set_mode(original_mode);
+        }
+        return 0;
+    }
+
+    // Copy results to output buffer
+    for (int i = 0; i < got_count; i++) {
+        strncpy(results[i].ssid, (char *)ap_info[i].ssid, sizeof(results[i].ssid) - 1);
+        results[i].ssid[sizeof(results[i].ssid) - 1] = '\0';
+        results[i].rssi = ap_info[i].rssi;
+        results[i].authmode = ap_info[i].authmode;
+    }
+
+    free(ap_info);
+    esp_wifi_scan_stop();
+    
+    // Restore original WiFi mode
+    if (need_mode_restore) {
+        ESP_LOGI(TAG, "Restoring AP-only mode");
+        esp_wifi_set_mode(original_mode);
+    }
+    
+    ESP_LOGI(TAG, "Scan completed, returned %d results", got_count);
+    return got_count;
+}

@@ -1,4 +1,5 @@
 #include "web_server.h"
+#include "wifi_manager.h"
 #include "ota_handler.h"
 #include "nvs_manager.h"
 #include "esp_http_server.h"
@@ -27,14 +28,24 @@ static const char *html_page_template = R"html(
         input[type="text"], input[type="password"], input[type="number"] {
             width: 100%%; padding: 8px; box-sizing: border-box; border: 1px solid #ddd; border-radius: 4px;
         }
+        .password-wrapper { position: relative; display: flex; align-items: center; }
+        .password-wrapper input { flex: 1; padding-right: 40px; }
+        .toggle-password { position: absolute; right: 10px; cursor: pointer; user-select: none; 
+                          font-size: 20px; color: #666; }
+        .toggle-password:hover { color: #333; }
         button { background-color: #4CAF50; color: white; padding: 10px 20px; border: none;
                  border-radius: 4px; cursor: pointer; font-size: 16px; }
         button:hover { background-color: #45a049; }
+        button.secondary { background-color: #2196F3; }
+        button.secondary:hover { background-color: #0b7dda; }
         .success { color: green; margin-top: 10px; }
         .info { background-color: #e7f3fe; padding: 10px; border-left: 4px solid #2196F3; margin-bottom: 20px; }
         .ota-link { margin-top: 30px; padding: 15px; background-color: #fff3cd; border-left: 4px solid #ffc107; }
         .ota-link a { color: #856404; font-weight: bold; text-decoration: none; }
         .ota-link a:hover { text-decoration: underline; }
+        .scan-status { font-size: 12px; color: #666; margin-top: 5px; }
+        .network-option { display: flex; justify-content: space-between; }
+        .network-signal { color: #666; font-size: 12px; }
     </style>
 </head>
 <body>
@@ -60,18 +71,27 @@ static const char *html_page_template = R"html(
 
         <div class="form-group">
             <label for="ap_pass">AP Password (optional):</label>
-            <input type="password" id="ap_pass" name="ap_pass" value="%s" maxlength="63">
+            <div class="password-wrapper">
+                <input type="password" id="ap_pass" name="ap_pass" value="%s" maxlength="63">
+                <span class="toggle-password" onclick="togglePassword('ap_pass', this)">👁</span>
+            </div>
         </div>
 
         <h2>Station Mode Settings</h2>
         <div class="form-group">
             <label for="sta_ssid">STA SSID (leave empty for AP mode only):</label>
-            <input type="text" id="sta_ssid" name="sta_ssid" value="%s" maxlength="31">
+            <input type="text" id="sta_ssid" name="sta_ssid" value="%s" maxlength="31" list="networks" autocomplete="off">
+            <datalist id="networks"></datalist>
+            <button type="button" class="secondary" onclick="scanNetworks()" style="margin-top: 8px;">Scan Networks</button>
+            <div class="scan-status" id="scan-status"></div>
         </div>
 
         <div class="form-group">
             <label for="sta_pass">STA Password (optional):</label>
-            <input type="password" id="sta_pass" name="sta_pass" value="%s" maxlength="63">
+            <div class="password-wrapper">
+                <input type="password" id="sta_pass" name="sta_pass" value="%s" maxlength="63">
+                <span class="toggle-password" onclick="togglePassword('sta_pass', this)">👁</span>
+            </div>
         </div>
 
         <h2>UART Settings</h2>
@@ -86,6 +106,50 @@ static const char *html_page_template = R"html(
     <div class="ota-link">
         <strong>📦 Firmware Update:</strong> <a href="/ota">Upload new firmware (OTA)</a>
     </div>
+
+    <script>
+        function togglePassword(inputId, icon) {
+            const input = document.getElementById(inputId);
+            if (input.type === 'password') {
+                input.type = 'text';
+                icon.textContent = '🔒';
+            } else {
+                input.type = 'password';
+                icon.textContent = '👁';
+            }
+        }
+        
+        function scanNetworks() {
+            const status = document.getElementById('scan-status');
+            const datalist = document.getElementById('networks');
+            
+            status.textContent = 'Scanning...';
+            datalist.innerHTML = '';
+            
+            fetch('/scan')
+                .then(response => response.json())
+                .then(data => {
+                    if (data.networks && data.networks.length > 0) {
+                        data.networks.forEach(network => {
+                            const option = document.createElement('option');
+                            option.value = network.ssid;
+                            option.textContent = network.ssid + ' (' + network.rssi + ' dBm)';
+                            datalist.appendChild(option);
+                        });
+                        status.textContent = 'Found ' + data.networks.length + ' network(s)';
+                    } else {
+                        status.textContent = 'No networks found';
+                    }
+                })
+                .catch(error => {
+                    status.textContent = 'Scan failed';
+                    console.error('Scan error:', error);
+                });
+        }
+        
+        // Auto-scan on page load
+        window.addEventListener('load', scanNetworks);
+    </script>
 </body>
 </html>
 )html";
@@ -162,15 +226,15 @@ static int parse_post_data(char *buf, const char *key, char *value, size_t value
 }
 
 static esp_err_t root_handler(httpd_req_t *req) {
-    char *response = (char*)malloc(4096);
+    char *response = (char*)malloc(8192);
     if (response == nullptr) {
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
 
-    snprintf(response, 4096, html_page_template,
-             s_config->ap_ssid,
+    snprintf(response, 8192, html_page_template,
              s_config->hostname,
+             s_config->ap_ssid,
              s_config->ap_password,
              s_config->sta_ssid,
              s_config->sta_password,
@@ -184,7 +248,7 @@ static esp_err_t root_handler(httpd_req_t *req) {
 }
 
 static esp_err_t config_handler(httpd_req_t *req) {
-    char buf[512];
+    char buf[2048];
     int ret, remaining = req->content_len;
 
     if (remaining >= sizeof(buf)) {
@@ -236,6 +300,54 @@ static esp_err_t config_handler(httpd_req_t *req) {
     return ESP_OK;
 }
 
+static esp_err_t scan_handler(httpd_req_t *req) {
+    const int MAX_SCAN_RESULTS = 20;
+    wifi_scan_result_t *scan_results = (wifi_scan_result_t *)malloc(sizeof(wifi_scan_result_t) * MAX_SCAN_RESULTS);
+    
+    if (scan_results == nullptr) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+
+    int count = wifi_manager_scan(scan_results, MAX_SCAN_RESULTS);
+    
+    // Build JSON response
+    char *json_response = (char *)malloc(8192);
+    if (json_response == nullptr) {
+        free(scan_results);
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+
+    int offset = snprintf(json_response, 8192, "{\"networks\":[");
+    
+    for (int i = 0; i < count && offset < 7900; i++) {
+        if (i > 0) {
+            offset += snprintf(json_response + offset, 8192 - offset, ",");
+        }
+        
+        const char *auth_str = "open";
+        if (scan_results[i].authmode != WIFI_AUTH_OPEN) {
+            auth_str = "secured";
+        }
+        
+        offset += snprintf(json_response + offset, 8192 - offset,
+                          "{\"ssid\":\"%s\",\"rssi\":%d,\"auth\":\"%s\"}",
+                          scan_results[i].ssid,
+                          scan_results[i].rssi,
+                          auth_str);
+    }
+    
+    offset += snprintf(json_response + offset, 8192 - offset, "]}");;
+    
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, json_response, strlen(json_response));
+    
+    free(json_response);
+    free(scan_results);
+    return ESP_OK;
+}
+
 esp_err_t web_server_init(bridge_config_t *config, config_update_callback_t callback) {
     s_config = config;
     s_update_callback = callback;
@@ -263,6 +375,14 @@ esp_err_t web_server_init(bridge_config_t *config, config_update_callback_t call
             .user_ctx  = NULL
         };
         httpd_register_uri_handler(server, &config_uri);
+
+        httpd_uri_t scan_uri = {
+            .uri       = "/scan",
+            .method    = HTTP_GET,
+            .handler   = scan_handler,
+            .user_ctx  = NULL
+        };
+        httpd_register_uri_handler(server, &scan_uri);
 
         // Register OTA handlers
         ota_handler_register(server);
