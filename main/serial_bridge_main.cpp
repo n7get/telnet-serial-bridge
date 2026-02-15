@@ -52,6 +52,8 @@ void config_updated(const bridge_config_t *new_config) {
 extern "C" void app_main(void)
 {
     ESP_LOGI(TAG, "Serial Bridge starting...");
+    esp_log_level_set("esp_netif", ESP_LOG_WARN);
+    esp_log_level_set("esp_netif_lwip", ESP_LOG_WARN);
 
     // Initialize NVS
     ESP_ERROR_CHECK(nvs_manager_init());
