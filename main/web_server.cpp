@@ -1,10 +1,14 @@
 #include "web_server.h"
+#include "web_templates.h"
 #include "wifi_manager.h"
 #include "ota_handler.h"
 #include "nvs_manager.h"
+#include "telnet_server.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
 #include "esp_system.h"
+#include "esp_app_desc.h"
+#include "esp_ota_ops.h"
 #include <cstring>
 #include <cstdlib>
 #include <inttypes.h>
@@ -14,192 +18,10 @@ static const char *TAG = "web_server";
 static bridge_config_t *s_config = nullptr;
 static config_update_callback_t s_update_callback = nullptr;
 
-static const char *html_page_template = R"html(
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Serial Bridge Configuration</title>
-    <style>
-        body { font-family: Arial, sans-serif; max-width: 600px; margin: 50px auto; padding: 20px; }
-        h1 { color: #333; }
-        .form-group { margin-bottom: 15px; }
-        label { display: block; margin-bottom: 5px; font-weight: bold; }
-        input[type="text"], input[type="password"], input[type="number"] {
-            width: 100%%; padding: 8px; box-sizing: border-box; border: 1px solid #ddd; border-radius: 4px;
-        }
-        .password-wrapper { position: relative; display: flex; align-items: center; }
-        .password-wrapper input { flex: 1; padding-right: 40px; }
-        .toggle-password { position: absolute; right: 10px; cursor: pointer; user-select: none; 
-                          font-size: 20px; color: #666; }
-        .toggle-password:hover { color: #333; }
-        button { background-color: #4CAF50; color: white; padding: 10px 20px; border: none;
-                 border-radius: 4px; cursor: pointer; font-size: 16px; }
-        button:hover { background-color: #45a049; }
-        button.secondary { background-color: #2196F3; }
-        button.secondary:hover { background-color: #0b7dda; }
-        button.danger { background-color: #f44336; }
-        button.danger:hover { background-color: #da190b; }
-        .success { color: green; margin-top: 10px; }
-        .info { background-color: #e7f3fe; padding: 10px; border-left: 4px solid #2196F3; margin-bottom: 20px; }
-        .ota-link { margin-top: 30px; padding: 15px; background-color: #fff3cd; border-left: 4px solid #ffc107; }
-        .ota-link a { color: #856404; font-weight: bold; text-decoration: none; }
-        .ota-link a:hover { text-decoration: underline; }
-        .scan-status { font-size: 12px; color: #666; margin-top: 5px; }
-        .network-option { display: flex; justify-content: space-between; }
-        .network-signal { color: #666; font-size: 12px; }
-    </style>
-</head>
-<body>
-    <h1>Serial Bridge Configuration</h1>
-
-    <div class="info">
-        Configure your serial bridge settings below. Changes will be saved to flash memory.
-    </div>
-
-    <form action="/config" method="POST">
-        <h2>Network Settings</h2>
-        <div class="form-group">
-            <label for="hostname">Hostname:</label>
-            <input type="text" id="hostname" name="hostname" value="%s" maxlength="31" pattern="[a-zA-Z0-9-]+" title="Only letters, numbers, and hyphens allowed" required>
-            <small>Used for mDNS (access via hostname.local)</small>
-        </div>
-
-        <h2>Access Point Settings</h2>
-        <div class="form-group">
-            <label for="ap_ssid">AP SSID:</label>
-            <input type="text" id="ap_ssid" name="ap_ssid" value="%s" maxlength="31" required>
-        </div>
-
-        <div class="form-group">
-            <label for="ap_pass">AP Password (optional):</label>
-            <div class="password-wrapper">
-                <input type="password" id="ap_pass" name="ap_pass" value="%s" maxlength="63">
-                <span class="toggle-password" onclick="togglePassword('ap_pass', this)">👁</span>
-            </div>
-        </div>
-
-        <h2>Station Mode Settings</h2>
-        <div class="form-group">
-            <label for="sta_ssid">STA SSID (leave empty for AP mode only):</label>
-            <input type="text" id="sta_ssid" name="sta_ssid" value="%s" maxlength="31" list="networks" autocomplete="off">
-            <datalist id="networks"></datalist>
-            <button type="button" class="secondary" onclick="scanNetworks()" style="margin-top: 8px;">Scan Networks</button>
-            <div class="scan-status" id="scan-status"></div>
-        </div>
-
-        <div class="form-group">
-            <label for="sta_pass">STA Password (optional):</label>
-            <div class="password-wrapper">
-                <input type="password" id="sta_pass" name="sta_pass" value="%s" maxlength="63">
-                <span class="toggle-password" onclick="togglePassword('sta_pass', this)">👁</span>
-            </div>
-        </div>
-
-        <h2>UART Settings</h2>
-        <div class="form-group">
-            <label for="baud_rate">Baud Rate:</label>
-            <input type="number" id="baud_rate" name="baud_rate" value="%u" min="300" max="921600" required>
-        </div>
-
-        <button type="submit">Save Configuration</button>
-    </form>
-
-    <div class="ota-link">
-        <strong>📦 Firmware Update:</strong> <a href="/ota">Upload new firmware (OTA)</a>
-    </div>
-
-    <div style="margin-top: 20px; text-align: center;">
-        <button type="button" class="danger" onclick="rebootDevice()">🔄 Reboot Device</button>
-    </div>
-
-    <script>
-        function togglePassword(inputId, icon) {
-            const input = document.getElementById(inputId);
-            if (input.type === 'password') {
-                input.type = 'text';
-                icon.textContent = '🔒';
-            } else {
-                input.type = 'password';
-                icon.textContent = '👁';
-            }
-        }
-        
-        function rebootDevice() {
-            if (confirm('Are you sure you want to reboot the device?')) {
-                fetch('/reboot', { method: 'POST' })
-                    .then(response => response.json())
-                    .then(data => {
-                        alert('Device is rebooting. Please wait 10-15 seconds before reconnecting.');
-                    })
-                    .catch(error => {
-                        alert('Reboot command sent. Device may not respond.');
-                    });
-            }
-        }
-        
-        function scanNetworks() {
-            const status = document.getElementById('scan-status');
-            const datalist = document.getElementById('networks');
-            
-            status.textContent = 'Scanning...';
-            datalist.innerHTML = '';
-            
-            fetch('/scan')
-                .then(response => response.json())
-                .then(data => {
-                    if (data.networks && data.networks.length > 0) {
-                        data.networks.forEach(network => {
-                            const option = document.createElement('option');
-                            option.value = network.ssid;
-                            option.textContent = network.ssid + ' (' + network.rssi + ' dBm)';
-                            datalist.appendChild(option);
-                        });
-                        status.textContent = 'Found ' + data.networks.length + ' network(s)';
-                    } else {
-                        status.textContent = 'No networks found';
-                    }
-                })
-                .catch(error => {
-                    status.textContent = 'Scan failed';
-                    console.error('Scan error:', error);
-                });
-        }
-        
-        // Auto-scan on page load
-        window.addEventListener('load', scanNetworks);
-    </script>
-</body>
-</html>
-)html";
-
-static const char *success_page = R"html(
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Configuration Saved</title>
-    <style>
-        body { font-family: Arial, sans-serif; max-width: 600px; margin: 50px auto; padding: 20px; text-align: center; }
-        .success { color: green; font-size: 24px; margin: 20px 0; }
-        a { color: #2196F3; text-decoration: none; }
-        a:hover { text-decoration: underline; }
-    </style>
-</head>
-<body>
-    <h1>Configuration Saved</h1>
-    <div class="success">✓ Configuration saved successfully!</div>
-    <p>Your settings have been saved to flash memory.</p>
-    <p><a href="/">Back to Configuration</a></p>
-</body>
-</html>
-)html";
-
+// Helper functions
 static void url_decode(char *dst, const char *src, size_t dst_size) {
     char a, b;
-    char *dst_end = dst + dst_size - 1; // Leave room for null terminator
+    char *dst_end = dst + dst_size - 1;
     
     while (*src && dst < dst_end) {
         if ((*src == '%') && ((a = src[1]) && (b = src[2])) && (isxdigit(a) && isxdigit(b))) {
@@ -248,15 +70,37 @@ static int parse_post_data(char *buf, const char *key, char *value, size_t value
     return 1;
 }
 
+// GET / - Home page
 static esp_err_t root_handler(httpd_req_t *req) {
-    char *response = (char*)malloc(8192);
-    if (response == nullptr) {
+    char *response = (char *)malloc(8192);
+    if (response == NULL) {
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
 
-    snprintf(response, 8192, html_page_template,
-             s_config->hostname,
+    snprintf(response, 8192, home_page_template,
+             s_config->hostname,  // Page title
+             common_styles,       // CSS
+             s_config->hostname); // Header title
+
+    httpd_resp_set_type(req, "text/html");
+    httpd_resp_send(req, response, strlen(response));
+    free(response);
+    return ESP_OK;
+}
+
+// GET /config - Configuration page
+static esp_err_t config_page_handler(httpd_req_t *req) {
+    char *response = (char *)malloc(16384);
+    if (response == NULL) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+
+    snprintf(response, 16384, config_page_template,
+             s_config->hostname,     // Page title
+             common_styles,          // CSS
+             s_config->hostname,     // Form fields...
              s_config->ap_ssid,
              s_config->ap_password,
              s_config->sta_ssid,
@@ -265,12 +109,39 @@ static esp_err_t root_handler(httpd_req_t *req) {
 
     httpd_resp_set_type(req, "text/html");
     httpd_resp_send(req, response, strlen(response));
-
     free(response);
     return ESP_OK;
 }
 
-static esp_err_t config_handler(httpd_req_t *req) {
+// GET /ota - OTA update page
+static esp_err_t ota_page_handler(httpd_req_t *req) {
+    char *response = (char *)malloc(16384);
+    if (response == NULL) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+
+    const esp_app_desc_t *app_desc = esp_app_get_description();
+    
+    char git_hash[16];
+    snprintf(git_hash, sizeof(git_hash), "%.7s", app_desc->version);
+    
+    snprintf(response, 16384, ota_page_template,
+             s_config->hostname,        // Page title
+             common_styles,             // CSS
+             app_desc->version,         // App version
+             git_hash,                  // Git hash (short)
+             app_desc->date,            // Build date
+             app_desc->time);           // Build time
+
+    httpd_resp_set_type(req, "text/html");
+    httpd_resp_send(req, response, strlen(response));
+    free(response);
+    return ESP_OK;
+}
+
+// POST /api/config - Save configuration
+static esp_err_t api_config_handler(httpd_req_t *req) {
     const size_t BUF_SIZE = 2048;
     char *buf = (char *)malloc(BUF_SIZE);
     if (buf == NULL) {
@@ -295,7 +166,7 @@ static esp_err_t config_handler(httpd_req_t *req) {
     }
     buf[ret] = '\0';
 
-    ESP_LOGI(TAG, "Received POST data: %s", buf);
+    ESP_LOGI(TAG, "Received POST data (%d bytes)", ret);
 
     // Parse form data
     char temp[MAX_PASSWORD_LEN];
@@ -326,8 +197,7 @@ static esp_err_t config_handler(httpd_req_t *req) {
         return ESP_FAIL;
     }
 
-    ESP_LOGI(TAG, "Configuration updated: AP_SSID=%s, STA_SSID=%s, Baud=%" PRIu32,
-             s_config->ap_ssid, s_config->sta_ssid, s_config->baud_rate);
+    ESP_LOGI(TAG, "Configuration updated");
 
     // Notify callback
     if (s_update_callback) {
@@ -341,6 +211,33 @@ static esp_err_t config_handler(httpd_req_t *req) {
     return ESP_OK;
 }
 
+// GET /api/status - Get telnet connection status
+static esp_err_t api_status_handler(httpd_req_t *req) {
+    char json[256];
+    bool is_connected = telnet_server_is_connected();
+    const char *client_ip = telnet_server_get_client_ip();
+    
+    snprintf(json, sizeof(json),
+             "{\"telnet_connected\":%s,\"client_ip\":\"%s\"}",
+             is_connected ? "true" : "false",
+             is_connected ? client_ip : "");
+    
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, json, strlen(json));
+    return ESP_OK;
+}
+
+// POST /api/disconnect - Disconnect telnet client
+static esp_err_t api_disconnect_handler(httpd_req_t *req) {
+    telnet_server_disconnect_client();
+    
+    const char *json = "{\"status\":\"disconnected\"}";
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, json, strlen(json));
+    return ESP_OK;
+}
+
+// GET /scan - Scan for WiFi networks
 static esp_err_t scan_handler(httpd_req_t *req) {
     const int MAX_SCAN_RESULTS = 20;
     wifi_scan_result_t *scan_results = (wifi_scan_result_t *)malloc(sizeof(wifi_scan_result_t) * MAX_SCAN_RESULTS);
@@ -352,43 +249,38 @@ static esp_err_t scan_handler(httpd_req_t *req) {
 
     int count = wifi_manager_scan(scan_results, MAX_SCAN_RESULTS);
     
-    // Build JSON response
-    char *json_response = (char *)malloc(8192);
-    if (json_response == nullptr) {
+    char *json = (char *)malloc(4096);
+    if (json == nullptr) {
         free(scan_results);
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
 
-    int offset = snprintf(json_response, 8192, "{\"networks\":[");
+    int offset = 0;
+    offset += snprintf(json + offset, 4096 - offset, "{\"networks\":[");
     
-    for (int i = 0; i < count && offset < 7900; i++) {
+    for (int i = 0; i < count && offset < 4000; i++) {
         if (i > 0) {
-            offset += snprintf(json_response + offset, 8192 - offset, ",");
+            offset += snprintf(json + offset, 4096 - offset, ",");
         }
-        
-        const char *auth_str = "open";
-        if (scan_results[i].authmode != WIFI_AUTH_OPEN) {
-            auth_str = "secured";
-        }
-        
-        offset += snprintf(json_response + offset, 8192 - offset,
-                          "{\"ssid\":\"%s\",\"rssi\":%d,\"auth\":\"%s\"}",
+        offset += snprintf(json + offset, 4096 - offset,
+                          "{\"ssid\":\"%s\",\"rssi\":%d,\"auth\":%d}",
                           scan_results[i].ssid,
                           scan_results[i].rssi,
-                          auth_str);
+                          scan_results[i].authmode);
     }
     
-    offset += snprintf(json_response + offset, 8192 - offset, "]}");;
+    offset += snprintf(json + offset, 4096 - offset, "]}");
     
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_send(req, json_response, strlen(json_response));
+    httpd_resp_send(req, json, strlen(json));
     
-    free(json_response);
+    free(json);
     free(scan_results);
     return ESP_OK;
 }
 
+// POST /reboot - Reboot device
 static esp_err_t reboot_handler(httpd_req_t *req) {
     const char *json_response = "{\"status\":\"rebooting\"}";
     
@@ -397,14 +289,13 @@ static esp_err_t reboot_handler(httpd_req_t *req) {
     
     ESP_LOGI(TAG, "Reboot requested via web interface");
     
-    // Delay to allow response to be sent
     vTaskDelay(pdMS_TO_TICKS(500));
-    
     esp_restart();
     
     return ESP_OK;
 }
 
+// Initialize web server
 esp_err_t web_server_init(bridge_config_t *config, config_update_callback_t callback) {
     s_config = config;
     s_update_callback = callback;
@@ -412,12 +303,13 @@ esp_err_t web_server_init(bridge_config_t *config, config_update_callback_t call
     httpd_handle_t server = NULL;
     httpd_config_t http_config = HTTPD_DEFAULT_CONFIG();
     http_config.server_port = 80;
-    http_config.max_uri_handlers = 8;
-    http_config.stack_size = 8192;  // Increase stack size for large buffers
+    http_config.max_uri_handlers = 16;
+    http_config.stack_size = 8192;
 
     ESP_LOGI(TAG, "Starting HTTP server on port %d", http_config.server_port);
 
     if (httpd_start(&server, &http_config) == ESP_OK) {
+        // GET / - Home page
         httpd_uri_t root_uri = {
             .uri       = "/",
             .method    = HTTP_GET,
@@ -426,14 +318,52 @@ esp_err_t web_server_init(bridge_config_t *config, config_update_callback_t call
         };
         httpd_register_uri_handler(server, &root_uri);
 
-        httpd_uri_t config_uri = {
+        // GET /config - Config page
+        httpd_uri_t config_page_uri = {
             .uri       = "/config",
-            .method    = HTTP_POST,
-            .handler   = config_handler,
+            .method    = HTTP_GET,
+            .handler   = config_page_handler,
             .user_ctx  = NULL
         };
-        httpd_register_uri_handler(server, &config_uri);
+        httpd_register_uri_handler(server, &config_page_uri);
 
+        // POST /api/config - Save config
+        httpd_uri_t config_save_uri = {
+            .uri       = "/api/config",
+            .method    = HTTP_POST,
+            .handler   = api_config_handler,
+            .user_ctx  = NULL
+        };
+        httpd_register_uri_handler(server, &config_save_uri);
+
+        // GET /ota - OTA page
+        httpd_uri_t ota_page_uri = {
+            .uri       = "/ota",
+            .method    = HTTP_GET,
+            .handler   = ota_page_handler,
+            .user_ctx  = NULL
+        };
+        httpd_register_uri_handler(server, &ota_page_uri);
+
+        // GET /api/status - Status API
+        httpd_uri_t status_uri = {
+            .uri       = "/api/status",
+            .method    = HTTP_GET,
+            .handler   = api_status_handler,
+            .user_ctx  = NULL
+        };
+        httpd_register_uri_handler(server, &status_uri);
+
+        // POST /api/disconnect - Disconnect telnet
+        httpd_uri_t disconnect_uri = {
+            .uri       = "/api/disconnect",
+            .method    = HTTP_POST,
+            .handler   = api_disconnect_handler,
+            .user_ctx  = NULL
+        };
+        httpd_register_uri_handler(server, &disconnect_uri);
+
+        // GET /scan - Network scan
         httpd_uri_t scan_uri = {
             .uri       = "/scan",
             .method    = HTTP_GET,
@@ -442,6 +372,7 @@ esp_err_t web_server_init(bridge_config_t *config, config_update_callback_t call
         };
         httpd_register_uri_handler(server, &scan_uri);
 
+        // POST /reboot - Reboot device
         httpd_uri_t reboot_uri = {
             .uri       = "/reboot",
             .method    = HTTP_POST,

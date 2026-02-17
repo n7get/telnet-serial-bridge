@@ -80,6 +80,8 @@ static TaskHandle_t s_uart_to_telnet_task_handle = NULL;
 static TaskHandle_t s_telnet_to_uart_task_handle = NULL;
 static int s_client_sock = -1;
 static volatile bool s_should_stop_tasks = false;
+static char s_client_ip[16] = {0};
+static bool s_is_connected = false;
 
 static void log_buffer(const char *prefix, const uint8_t *data, int length) {
     char *buffer = (char *)malloc(1024);
@@ -321,11 +323,14 @@ static void telnet_to_uart_task(void *pvParameters) {
     vTaskDelete(NULL);
 }
 
-static void handle_client(int client_sock) {
+static void handle_client(int client_sock, const char *client_ip) {
     s_client_sock = client_sock;
     s_should_stop_tasks = false;
+    s_is_connected = true;
+    strncpy(s_client_ip, client_ip, sizeof(s_client_ip) - 1);
+    s_client_ip[sizeof(s_client_ip) - 1] = '\0';
 
-    ESP_LOGI(TAG, "Client connected");
+    ESP_LOGI(TAG, "Client connected from %s", s_client_ip);
 
     // Enable TCP keepalive to detect dead connections
     int keepalive = 1;
@@ -373,6 +378,8 @@ static void handle_client(int client_sock) {
 
     close(client_sock);
     s_client_sock = -1;
+    s_is_connected = false;
+    s_client_ip[0] = '\0';
 
     if (s_connection_callback) {
         s_connection_callback(false);
@@ -433,11 +440,15 @@ void telnet_server_task(void *pvParameters) {
             continue;
         }
 
+        char client_ip_str[16];
+        strncpy(client_ip_str, inet_ntoa(client_addr.sin_addr), sizeof(client_ip_str) - 1);
+        client_ip_str[sizeof(client_ip_str) - 1] = '\0';
+
         ESP_LOGI(TAG, "Accepted connection from %s:%d",
-                 inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port));
+                 client_ip_str, ntohs(client_addr.sin_port));
 
         // Handle client (blocking until client disconnects)
-        handle_client(client_sock);
+        handle_client(client_sock, client_ip_str);
     }
 
     close(listen_sock);
@@ -451,4 +462,20 @@ esp_err_t telnet_server_init(connection_status_callback_t callback) {
 
     ESP_LOGI(TAG, "Telnet server initialized");
     return ESP_OK;
+}
+
+bool telnet_server_is_connected(void) {
+    return s_is_connected;
+}
+
+const char* telnet_server_get_client_ip(void) {
+    return s_is_connected ? s_client_ip : "";
+}
+
+void telnet_server_disconnect_client(void) {
+    if (s_is_connected && s_client_sock >= 0) {
+        ESP_LOGI(TAG, "Disconnecting client...");
+        s_should_stop_tasks = true;
+        shutdown(s_client_sock, SHUT_RDWR);
+    }
 }
