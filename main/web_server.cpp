@@ -4,6 +4,7 @@
 #include "nvs_manager.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include <cstring>
 #include <cstdlib>
 #include <inttypes.h>
@@ -38,6 +39,8 @@ static const char *html_page_template = R"html(
         button:hover { background-color: #45a049; }
         button.secondary { background-color: #2196F3; }
         button.secondary:hover { background-color: #0b7dda; }
+        button.danger { background-color: #f44336; }
+        button.danger:hover { background-color: #da190b; }
         .success { color: green; margin-top: 10px; }
         .info { background-color: #e7f3fe; padding: 10px; border-left: 4px solid #2196F3; margin-bottom: 20px; }
         .ota-link { margin-top: 30px; padding: 15px; background-color: #fff3cd; border-left: 4px solid #ffc107; }
@@ -107,6 +110,10 @@ static const char *html_page_template = R"html(
         <strong>📦 Firmware Update:</strong> <a href="/ota">Upload new firmware (OTA)</a>
     </div>
 
+    <div style="margin-top: 20px; text-align: center;">
+        <button type="button" class="danger" onclick="rebootDevice()">🔄 Reboot Device</button>
+    </div>
+
     <script>
         function togglePassword(inputId, icon) {
             const input = document.getElementById(inputId);
@@ -116,6 +123,19 @@ static const char *html_page_template = R"html(
             } else {
                 input.type = 'password';
                 icon.textContent = '👁';
+            }
+        }
+        
+        function rebootDevice() {
+            if (confirm('Are you sure you want to reboot the device?')) {
+                fetch('/reboot', { method: 'POST' })
+                    .then(response => response.json())
+                    .then(data => {
+                        alert('Device is rebooting. Please wait 10-15 seconds before reconnecting.');
+                    })
+                    .catch(error => {
+                        alert('Reboot command sent. Device may not respond.');
+                    });
             }
         }
         
@@ -177,9 +197,11 @@ static const char *success_page = R"html(
 </html>
 )html";
 
-static void url_decode(char *dst, const char *src) {
+static void url_decode(char *dst, const char *src, size_t dst_size) {
     char a, b;
-    while (*src) {
+    char *dst_end = dst + dst_size - 1; // Leave room for null terminator
+    
+    while (*src && dst < dst_end) {
         if ((*src == '%') && ((a = src[1]) && (b = src[2])) && (isxdigit(a) && isxdigit(b))) {
             if (a >= 'a') a -= 'a'-'A';
             if (a >= 'A') a -= ('A' - 10);
@@ -218,9 +240,10 @@ static int parse_post_data(char *buf, const char *key, char *value, size_t value
     if (len >= value_len) len = value_len - 1;
 
     char temp[256];
+    if (len >= sizeof(temp)) len = sizeof(temp) - 1;
     strncpy(temp, p, len);
     temp[len] = '\0';
-    url_decode(value, temp);
+    url_decode(value, temp, value_len);
 
     return 1;
 }
@@ -248,16 +271,25 @@ static esp_err_t root_handler(httpd_req_t *req) {
 }
 
 static esp_err_t config_handler(httpd_req_t *req) {
-    char buf[2048];
+    const size_t BUF_SIZE = 2048;
+    char *buf = (char *)malloc(BUF_SIZE);
+    if (buf == NULL) {
+        ESP_LOGE(TAG, "Failed to allocate buffer");
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+
     int ret, remaining = req->content_len;
 
-    if (remaining >= sizeof(buf)) {
+    if (remaining >= BUF_SIZE) {
+        free(buf);
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
 
     ret = httpd_req_recv(req, buf, remaining);
     if (ret <= 0) {
+        free(buf);
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
@@ -274,6 +306,13 @@ static esp_err_t config_handler(httpd_req_t *req) {
     parse_post_data(buf, "sta_ssid", s_config->sta_ssid, MAX_SSID_LEN);
     parse_post_data(buf, "sta_pass", s_config->sta_password, MAX_PASSWORD_LEN);
 
+    // Ensure all strings are null-terminated
+    s_config->hostname[MAX_HOSTNAME_LEN - 1] = '\0';
+    s_config->ap_ssid[MAX_SSID_LEN - 1] = '\0';
+    s_config->ap_password[MAX_PASSWORD_LEN - 1] = '\0';
+    s_config->sta_ssid[MAX_SSID_LEN - 1] = '\0';
+    s_config->sta_password[MAX_PASSWORD_LEN - 1] = '\0';
+
     if (parse_post_data(buf, "baud_rate", temp, sizeof(temp))) {
         s_config->baud_rate = atoi(temp);
     }
@@ -282,6 +321,7 @@ static esp_err_t config_handler(httpd_req_t *req) {
     esp_err_t err = nvs_save_config(s_config);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Failed to save config to NVS");
+        free(buf);
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
@@ -297,6 +337,7 @@ static esp_err_t config_handler(httpd_req_t *req) {
     httpd_resp_set_type(req, "text/html");
     httpd_resp_send(req, success_page, strlen(success_page));
 
+    free(buf);
     return ESP_OK;
 }
 
@@ -348,6 +389,22 @@ static esp_err_t scan_handler(httpd_req_t *req) {
     return ESP_OK;
 }
 
+static esp_err_t reboot_handler(httpd_req_t *req) {
+    const char *json_response = "{\"status\":\"rebooting\"}";
+    
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, json_response, strlen(json_response));
+    
+    ESP_LOGI(TAG, "Reboot requested via web interface");
+    
+    // Delay to allow response to be sent
+    vTaskDelay(pdMS_TO_TICKS(500));
+    
+    esp_restart();
+    
+    return ESP_OK;
+}
+
 esp_err_t web_server_init(bridge_config_t *config, config_update_callback_t callback) {
     s_config = config;
     s_update_callback = callback;
@@ -356,6 +413,7 @@ esp_err_t web_server_init(bridge_config_t *config, config_update_callback_t call
     httpd_config_t http_config = HTTPD_DEFAULT_CONFIG();
     http_config.server_port = 80;
     http_config.max_uri_handlers = 8;
+    http_config.stack_size = 8192;  // Increase stack size for large buffers
 
     ESP_LOGI(TAG, "Starting HTTP server on port %d", http_config.server_port);
 
@@ -383,6 +441,14 @@ esp_err_t web_server_init(bridge_config_t *config, config_update_callback_t call
             .user_ctx  = NULL
         };
         httpd_register_uri_handler(server, &scan_uri);
+
+        httpd_uri_t reboot_uri = {
+            .uri       = "/reboot",
+            .method    = HTTP_POST,
+            .handler   = reboot_handler,
+            .user_ctx  = NULL
+        };
+        httpd_register_uri_handler(server, &reboot_uri);
 
         // Register OTA handlers
         ota_handler_register(server);
