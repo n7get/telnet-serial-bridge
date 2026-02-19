@@ -9,8 +9,7 @@ idf_component_register(
         "web_server.cpp"
         "ota_handler.cpp"
     INCLUDE_DIRS "."
-    REQUIRES mdns
-        app_update
+    REQUIRES app_update
         driver
         esp_http_server
         esp_netif

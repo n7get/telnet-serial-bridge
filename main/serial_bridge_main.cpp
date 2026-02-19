@@ -95,8 +95,8 @@ extern "C" void app_main(void)
 
     ESP_LOGI(TAG, "Serial Bridge initialization complete");
     ESP_LOGI(TAG, "Telnet server listening on port 23");
-    ESP_LOGI(TAG, "Web interface: http://%s.local/ or http://<device-ip>/", g_config.hostname);
-    ESP_LOGI(TAG, "OTA updates: http://%s.local/ota or http://<device-ip>/ota", g_config.hostname);
+    ESP_LOGI(TAG, "Web interface: http://<device-ip>/");
+    ESP_LOGI(TAG, "OTA updates: http://<device-ip>/ota");
     ESP_LOGI(TAG, "Telnet server listening on port 23");
     ESP_LOGI(TAG, "Web configuration available at http://<device-ip>/");
 

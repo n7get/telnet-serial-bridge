@@ -4,7 +4,6 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_mac.h"
-#include "mdns.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include <cstring>
@@ -79,20 +78,7 @@ static void wifi_event_handler(void* arg, esp_event_base_t event_base,
         if (s_status_callback) {
             s_status_callback(s_is_sta_connected, s_is_ap_mode);
         }
-        
-        // Start mDNS
-        ESP_LOGI(TAG, "Starting mDNS with hostname: %s", s_hostname);
-        esp_err_t err = mdns_init();
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "mDNS init failed: %s", esp_err_to_name(err));
-        } else {
-            mdns_hostname_set(s_hostname);
-            mdns_instance_name_set("Serial Bridge");
-            mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
-            mdns_service_add(NULL, "_telnet", "_tcp", 23, NULL, 0);
-            ESP_LOGI(TAG, "mDNS started, hostname: %s.local", s_hostname);
-        }
-        
+
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
     }
 }

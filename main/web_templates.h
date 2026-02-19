@@ -245,7 +245,7 @@ static const char *config_page_template = R"html(
                 <div class="form-group">
                     <label for="hostname">Hostname:</label>
                     <input type="text" id="hostname" name="hostname" value="%s" maxlength="31" pattern="[a-zA-Z0-9-]+" required>
-                    <small>Used for mDNS (.local access)</small>
+                    <small>Device hostname used in status and configuration</small>
                 </div>
             </div>
             
