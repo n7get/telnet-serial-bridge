@@ -8,6 +8,9 @@ static uart_port_t s_uart_num = UART_NUM_1;
 
 #define UART_BUF_SIZE (1024)
 
+// Kantronics-style command to force exit/reset from KISS mode.
+static constexpr uint8_t KISS_EXIT_SEQUENCE[] = {0xC0, 0xFF, 0xC0};
+
 esp_err_t uart_manager_init(const bridge_config_t *config) {
     s_uart_num = (uart_port_t)config->uart_num;
 
@@ -29,6 +32,17 @@ esp_err_t uart_manager_init(const bridge_config_t *config) {
 
     // Explicitly disable loopback mode
     ESP_ERROR_CHECK(uart_set_loop_back(s_uart_num, false));
+
+    int reset_written = uart_write_bytes(s_uart_num,
+                                         reinterpret_cast<const char *>(KISS_EXIT_SEQUENCE),
+                                         sizeof(KISS_EXIT_SEQUENCE));
+    if (reset_written == (int)sizeof(KISS_EXIT_SEQUENCE)) {
+        ESP_ERROR_CHECK(uart_wait_tx_done(s_uart_num, pdMS_TO_TICKS(100)));
+        ESP_LOGI(TAG, "Sent Kantronics KISS reset command after UART init");
+    } else {
+        ESP_LOGW(TAG, "Failed to send full KISS reset sequence: %d/%zu bytes",
+                 reset_written, sizeof(KISS_EXIT_SEQUENCE));
+    }
 
     ESP_LOGI(TAG, "UART%d initialized: baud=%" PRIu32 ", TX=%d, RX=%d",
              s_uart_num, config->baud_rate, config->uart_tx_pin, config->uart_rx_pin);
