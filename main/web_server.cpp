@@ -18,6 +18,36 @@ static const char *TAG = "web_server";
 static bridge_config_t *s_config = nullptr;
 static config_update_callback_t s_update_callback = nullptr;
 
+static esp_err_t recv_request_body(httpd_req_t *req, char *buf, size_t buf_size, int *out_len) {
+    if (req == nullptr || buf == nullptr || out_len == nullptr || buf_size == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    int remaining = req->content_len;
+    int total_read = 0;
+
+    if (remaining <= 0 || remaining >= static_cast<int>(buf_size)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    while (remaining > 0) {
+        int read_now = httpd_req_recv(req, buf + total_read, remaining);
+        if (read_now == HTTPD_SOCK_ERR_TIMEOUT) {
+            continue;
+        }
+        if (read_now <= 0) {
+            return ESP_FAIL;
+        }
+
+        total_read += read_now;
+        remaining -= read_now;
+    }
+
+    buf[total_read] = '\0';
+    *out_len = total_read;
+    return ESP_OK;
+}
+
 // Helper functions
 static void url_decode(char *dst, const char *src, size_t dst_size) {
     char a, b;
@@ -150,23 +180,22 @@ static esp_err_t api_config_handler(httpd_req_t *req) {
         return ESP_FAIL;
     }
 
-    int ret, remaining = req->content_len;
-
-    if (remaining >= BUF_SIZE) {
+    if (req->content_len <= 0 || req->content_len >= static_cast<int>(BUF_SIZE)) {
+        ESP_LOGE(TAG, "Invalid content length: %d", req->content_len);
         free(buf);
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
 
-    ret = httpd_req_recv(req, buf, remaining);
-    if (ret <= 0) {
+    int body_len = 0;
+    if (recv_request_body(req, buf, BUF_SIZE, &body_len) != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to receive request body");
         free(buf);
         httpd_resp_send_500(req);
         return ESP_FAIL;
     }
-    buf[ret] = '\0';
 
-    ESP_LOGI(TAG, "Received POST data (%d bytes)", ret);
+    ESP_LOGI(TAG, "Received POST data (%d bytes)", body_len);
 
     // Parse form data
     char temp[MAX_PASSWORD_LEN];
@@ -326,6 +355,15 @@ esp_err_t web_server_init(bridge_config_t *config, config_update_callback_t call
             .user_ctx  = NULL
         };
         httpd_register_uri_handler(server, &config_page_uri);
+
+        // POST /config - Legacy alias for save config
+        httpd_uri_t config_save_legacy_uri = {
+            .uri       = "/config",
+            .method    = HTTP_POST,
+            .handler   = api_config_handler,
+            .user_ctx  = NULL
+        };
+        httpd_register_uri_handler(server, &config_save_legacy_uri);
 
         // POST /api/config - Save config
         httpd_uri_t config_save_uri = {

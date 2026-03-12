@@ -85,13 +85,28 @@ static bool s_is_connected = false;
 
 static void log_buffer(const char *prefix, const uint8_t *data, int length) {
     char *buffer = (char *)malloc(1024);
-    int offset = 0;
-    sprintf(buffer, "%s, (%d bytes): [", prefix, length);
-    offset += strlen(buffer);
-    for (int i = 0; i < length && offset < 1024 - 4; i++) {
-        offset += sprintf(buffer + offset, "%02X ", data[i]);
+    if (buffer == nullptr) {
+        ESP_LOGW(TAG, "%s: (%d bytes)", prefix, length);
+        return;
     }
-    sprintf(buffer + offset, "]");
+
+    int offset = 0;
+    offset += snprintf(buffer + offset, 1024 - offset, "%s, (%d bytes): [", prefix, length);
+
+    for (int i = 0; i < length && offset < 1024 - 4; i++) {
+        int written = snprintf(buffer + offset, 1024 - offset, "%02X ", data[i]);
+        if (written <= 0) {
+            break;
+        }
+        offset += written;
+    }
+
+    if (offset < 1024 - 1) {
+        snprintf(buffer + offset, 1024 - offset, "]");
+    } else {
+        buffer[1023] = '\0';
+    }
+
     ESP_LOGI(TAG, "%s", buffer);
     free(buffer);
 }
